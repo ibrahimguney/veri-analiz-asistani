@@ -32,6 +32,14 @@ def _sayi(deger: float, basamak: int = 2, sifir: bool = True) -> str:
 
 def _istatistik(s: dict, veri: pd.DataFrame) -> str:
     tur, test, n = s["tur"], s["test"], s["n"]
+    if tur == "faktor":
+        kmo = float(s["kmo"])
+        bartlett = float(s["bartlett_chi2"])
+        bartlett_p = float(s["bartlett_p"])
+        p_text = "< ,001" if bartlett_p < 0.001 else f"= {_sayi(bartlett_p, 3, False)}"
+        return (f"KMO = {_sayi(kmo, 3, False)}, "
+                f"χ²({_sayi(float(s['bartlett_sd']), 0)}) = {_sayi(bartlett, 2)}, "
+                f"p {p_text}")
     p = float(s["p"])
     p_text = "< ,001" if p < 0.001 else f"= {_sayi(p, 3, False)}"
     if tur == "regresyon":
@@ -71,6 +79,10 @@ def _istatistik(s: dict, veri: pd.DataFrame) -> str:
 
 def _test_nedeni(s: dict) -> str:
     tur, test = s["tur"], s["test"]
+    if tur == "faktor":
+        return ("Değişkenler arasındaki ortak varyans yapısını incelemek için "
+                "keşfedici faktör analizi seçildi; korelasyon matrisi özdeğerleri "
+                "ve varimax dik döndürme ile değerlendirildi.")
     if tur == "regresyon":
         return ("Sayısal bağımlı değişken ile birden fazla yordayıcının ilişkisini "
                 "birlikte değerlendirmek için çoklu doğrusal regresyon (OLS) seçildi.")
@@ -102,7 +114,14 @@ def _test_nedeni(s: dict) -> str:
 def _grafik(s: dict, veri: pd.DataFrame) -> BytesIO:
     fig, ax = plt.subplots(figsize=(6.4, 3.8))
     tur = s["tur"]
-    if tur == "korelasyon":
+    if tur == "faktor":
+        eigenvalues = s["eigenvalues"]
+        factors = np.arange(1, len(eigenvalues) + 1)
+        ax.plot(factors, eigenvalues, marker="o")
+        ax.axhline(1.0, color="darkorange", linestyle="--", linewidth=1)
+        ax.set(xlabel="Faktör", ylabel="Özdeğer")
+        ax.set_title("Scree grafiği")
+    elif tur == "korelasyon":
         x, y = s["x"], s["y"]
         d = veri[[x, y]].apply(pd.to_numeric, errors="coerce").dropna()
         ax.scatter(d[x], d[y], alpha=0.65)

@@ -603,15 +603,240 @@ def _ki_kare(df, x, y, alfa):
     }
 
 
+def _varimax(yukler: np.ndarray, maksimum_dongu: int = 1000,
+              tolerans: float = 1e-6) -> np.ndarray:
+    """Kaiser varimax dik döndürmesini uygular."""
+    p, k = yukler.shape
+    if k < 2:
+        return yukler.copy()
+    r = np.eye(k)
+    for _ in range(maksimum_dongu):
+        b = yukler @ r
+        d = np.diag((b * b).sum(axis=0)) - 1.0 / p
+        u, s, vh = np.linalg.svd(yukler.T @ (b ** 3 - b @ d))
+        r_yeni = u @ vh
+        if np.abs(r_yeni - r).max() < tolerans:
+            r = r_yeni
+            break
+        r = r_yeni
+    return yukler @ r
+
+
+def faktor_analizi(df: pd.DataFrame, sutunlar: list[str] | None = None,
+                   faktor_sayisi: int | None = None, alfa: float = 0.05,
+                   **secenekler) -> dict:
+    """Keşfedici faktör analizini korelasyon matrisi, özdeğerler ve
+    varimax dönüştürülmüş yükler üzerinden hesaplar.
+
+    İlave anahtar adları uyumluluk için kabul edilir:
+    n_factors, n_faktor, n_factor.
+    """
+    for ad in ("sutunlar", "degiskenler", "columns", "variables"):
+        if ad in secenekler and secenekler[ad] is not None:
+            sutunlar = secenekler[ad]
+            break
+    if sutunlar is None:
+        sutunlar = [
+            c for c in df.columns
+            if pd.api.types.is_numeric_dtype(df[c])
+            and not pd.api.types.is_bool_dtype(df[c])
+            and degisken_turu(df[c]) == "sayısal"
+        ]
+    elif isinstance(sutunlar, str):
+        sutunlar = [sutunlar]
+    sutunlar = list(dict.fromkeys(sutunlar))
+    for ad in ("n_factors", "n_faktor", "n_factor"):
+        if ad in secenekler and secenekler[ad] is not None:
+            faktor_sayisi = secenekler[ad]
+    if len(sutunlar) < 2:
+        raise ValueError("Faktör analizi için en az iki sayısal değişken seçin.")
+    if len(set(sutunlar)) != len(sutunlar):
+        raise ValueError("Her değişken yalnızca bir kez seçilmelidir.")
+    for c in sutunlar:
+        if c not in df.columns:
+            raise ValueError(f"'{c}' veri içinde bulunamadı.")
+        if not pd.api.types.is_numeric_dtype(df[c]) or pd.api.types.is_bool_dtype(df[c]):
+            raise ValueError("Faktör analizindeki değişkenler sayısal olmalı.")
+
+    d = df[sutunlar].replace([np.inf, -np.inf], np.nan).dropna()
+    n = len(d)
+    p = len(sutunlar)
+    if n < 5:
+        raise ValueError("Faktör analizi için en az 5 geçerli gözlem gerekli.")
+    if p < 2:
+        raise ValueError("Faktör analizi için en az iki değişken gerekli.")
+    if n < p + 2:
+        raise ValueError("Geçerli gözlem sayısı, değişken sayısından büyük olmalı.")
+
+    veri = d.to_numpy(dtype=float)
+    std = veri.std(axis=0, ddof=1)
+    sabit = np.flatnonzero(std <= np.finfo(float).eps)
+    if len(sabit):
+        adlar = ", ".join(sutunlar[i] for i in sabit)
+        raise ValueError(f"Sabit değişkenler faktör analizinde kullanılamaz: {adlar}.")
+    z = (veri - veri.mean(axis=0)) / std
+    r = np.corrcoef(z, rowvar=False)
+    if r.ndim == 0:
+        r = np.array([[r]])
+    if not np.isfinite(r).all():
+        raise ValueError("Değişkenlerin korelasyon matrisi hesaplanamadı.")
+    if np.linalg.matrix_rank(r) < p:
+        raise ValueError("Değişkenler arasında tam doğrusal bağımlılık var; "
+                         "bir veya daha fazla değişkeni çıkarın.")
+
+    inv_r = np.linalg.inv(r)
+    partial = -inv_r / np.sqrt(np.outer(np.diag(inv_r), np.diag(inv_r)))
+    np.fill_diagonal(partial, 0.0)
+    r_off = r - np.diag(np.diag(r))
+    kmo_parca = ((r_off ** 2).sum(axis=0) /
+                 ((r_off ** 2).sum(axis=0) + (partial ** 2).sum(axis=0)))
+    kmo = float((r_off ** 2).sum() / ((r_off ** 2).sum() + (partial ** 2).sum()))
+    if not np.isfinite(kmo):
+        kmo = 0.0
+
+    determinant = float(np.linalg.det(r))
+    bartlett_df = p * (p - 1) / 2
+    bartlett_chi2 = -(n - 1 - (2 * p + 5) / 6) * np.log(max(determinant, np.finfo(float).tiny))
+    bartlett_p = float(stats.chi2.sf(bartlett_chi2, bartlett_df))
+
+    ozdegerler, eigenvektorler = np.linalg.eigh(r)
+    sirali = np.argsort(ozdegerler)[::-1]
+    ozdegerler = np.real(ozdegerler[sirali])
+    eigenvektorler = np.real(eigenvektorler[:, sirali])
+
+    if faktor_sayisi is None:
+        faktor_sayisi = int(np.sum(ozdegerler > 1.0))
+    if faktor_sayisi < 1:
+        faktor_sayisi = 1
+    if faktor_sayisi >= p:
+        faktor_sayisi = p - 1
+    pozitif = np.maximum(ozdegerler[:faktor_sayisi], 0)
+    yukler_dondurulmemis = eigenvektorler[:, :faktor_sayisi] * np.sqrt(pozitif)
+    yukler = _varimax(yukler_dondurulmemis)
+
+    comunality = np.sum(yukler ** 2, axis=1)
+    varyans = np.sum(yukler ** 2, axis=0)
+    aciklanan_toplam = float(varyans.sum())
+    varyans_yuzdesi = varyans / p * 100
+    birikimli = np.cumsum(varyans_yuzdesi)
+
+    yukler_tablosu = pd.DataFrame(
+        yukler,
+        index=sutunlar,
+        columns=[f"Faktör {i + 1}" for i in range(faktor_sayisi)],
+    ).reset_index().rename(columns={"index": "Değişken"})
+    ozdeger_tablosu = pd.DataFrame({
+        "Faktör": [i + 1 for i in range(p)],
+        "Özdeğer": ozdegerler,
+        "Varyans yüzdesi": ozdegerler / p * 100,
+    })
+    ozdeger_tablosu["Kümülatif varyans"] = ozdeger_tablosu["Varyans yüzdesi"].cumsum()
+    varyans_tablosu = pd.DataFrame({
+        "Faktör": [i + 1 for i in range(faktor_sayisi)],
+        "Döndürülmüş yük kareler toplamı": varyans,
+        "Varyans yüzdesi": varyans_yuzdesi,
+        "Kümülatif varyans": birikimli,
+    })
+    suitability = pd.DataFrame([{
+        "KMO": kmo,
+        "Bartlett χ²": bartlett_chi2,
+        "sd": bartlett_df,
+        "Bartlett p": bartlett_p,
+    }])
+    msa = pd.DataFrame({"Değişken": sutunlar, "MSA": kmo_parca})
+    communalities = pd.DataFrame({
+        "Değişken": sutunlar,
+        "Başlangıç": np.ones(p),
+        "Çıkarma": comunality,
+    })
+
+    if kmo >= 0.8:
+        kmo_yorum = "mükemmel"
+    elif kmo >= 0.7:
+        kmo_yorum = "iyi"
+    elif kmo >= 0.6:
+        kmo_yorum = "orta"
+    elif kmo >= 0.5:
+        kmo_yorum = "zayıf"
+    else:
+        kmo_yorum = "kabul edilemez"
+
+    anlamli = bartlett_p < alfa
+    yorum = [
+        f"KMO örneklem uygunluğu ölçütü {sayi(kmo, 3)}; uygunluk düzeyi {kmo_yorum}.",
+        ("Bartlett küresellik testi anlamlı; değişkenler ortak faktörler için "
+         f"uygun olabilir ({p_yaz(bartlett_p)})."
+         if anlamli else
+         "Bartlett küresellik testi anlamlı değil; korelasyon matrisi ortak "
+         f"faktör yapısı için yeterli görünmeyebilir ({p_yaz(bartlett_p)})."),
+        f"Döndürülmüş {faktor_sayisi} faktör toplam varyansın "
+        f"%{sayi(aciklanan_toplam / p * 100, 1)} kadarını açıklıyor.",
+    ]
+    notlar = [
+        "Analiz korelasyon matrisi üzerinden PCA başlangıç özdeğerleri ve varimax "
+        "dik döndürme ile yapılmıştır.",
+        "Özdeğer kuralına göre 1'den büyük özdeğer sayısı faktör sayısı olarak "
+        "kullanılmıştır; kullanıcı daha farklı bir sayıda faktör seçebilir.",
+        "Eksik veya sonlu olmayan değer içeren satırlar analizden çıkarılmıştır.",
+        f"{n} geçerli gözlem ve {p} değişken analiz edilmiştir.",
+    ]
+    if len(df) != n:
+        notlar.append(f"Eksik veya sonlu olmayan değer içeren {len(df) - n} satır çıkarıldı.")
+    if kmo < 0.6:
+        notlar.append("Uyarı: KMO değeri 0,60'ın altında; faktör çözümünü dikkatle yorumlayın.")
+
+    skorlar = z @ np.linalg.inv(r) @ yukler
+    return {
+        "tur": "faktor", "test": "Keşfedici faktör analizi",
+        "n": n, "istatistik": f"KMO = {sayi(kmo, 3)}",
+        "p": bartlett_p, "anlamli": anlamli,
+        "etki": f"Kümülatif açıklanan varyans = %{sayi(birikimli[-1], 1)}",
+        "yorum": yorum, "notlar": notlar,
+        "tablolar": {
+            "KMO ve Bartlett": suitability,
+            "KMO (MSA)": msa,
+            "Özdeğerler": ozdeger_tablosu,
+            "Döndürülmüş varyans": varyans_tablosu,
+            "Ortaklıklar": communalities,
+            "Faktör yükleri": yukler_tablosu,
+        },
+        "x": ", ".join(sutunlar), "y": f"{faktor_sayisi} faktör",
+        "sutunlar": sutunlar, "faktor_sayisi": faktor_sayisi,
+        "kmo": kmo, "kmo_per_variable": kmo_parca,
+        "bartlett_chi2": bartlett_chi2, "bartlett_p": bartlett_p,
+        "kmo_degeri": kmo, "bartlett_chi_kare": bartlett_chi2,
+        "bartlett_p_degeri": bartlett_p,
+        "bartlett_sd": int(bartlett_df),
+        "eigenvalues": ozdegerler, "ozdegerler": ozdegerler,
+        "loadings": yukler, "yukler": yukler,
+        "faktor_yukleri": yukler,
+        "faktor_skorlari": skorlar, "factor_scores": skorlar,
+        "correlation": r, "korelasyon_matrisi": r,
+        "communalities": comunality,
+        "aciklanan_varyans": birikimli[-1],
+    }
+
+
+# Kısa İngilizce yardımcı adı
+factor_analysis = faktor_analizi
+kesfedici_faktor_analizi = faktor_analizi
+
+
 def rapor_md(s: dict, alfa: float) -> str:
     """Sonucu indirilebilir Markdown rapora çevirir."""
+    if s["tur"] == "faktor":
+        baslik = f"# Analiz raporu: Faktör analizi ({len(s['sutunlar'])} değişken)"
+        etki = s["etki"]
+    else:
+        baslik = f"# Analiz raporu: {s['x']} × {s['y']}"
+        etki = s["etki"]
     satirlar = [
-        f"# Analiz raporu: {s['x']} × {s['y']}", "",
+        baslik, "",
         f"- **Test:** {s['test']}",
         f"- **Gözlem sayısı:** {s['n']}",
         f"- **Test istatistiği:** {s['istatistik']}",
         f"- **Anlamlılık:** {p_yaz(s['p'])} (α = {sayi(alfa)})",
-        f"- **Etki büyüklüğü:** {s['etki']}", "", "## Yorum", "",
+        f"- **Etki büyüklüğü:** {etki}", "", "## Yorum", "",
     ]
     satirlar += [f"- {c}" for c in s["yorum"]]
     satirlar += ["", "## Yöntem notları", ""] + [f"- {c}" for c in s["notlar"]]
