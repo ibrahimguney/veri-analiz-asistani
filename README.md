@@ -25,6 +25,12 @@ Eksik veya sonlu olmayan değer içeren satırlar çıkarılır. Katsayılar, R�
 Shapiro-Wilk, Breusch-Pagan ve VIF sonuçları gösterilir; değişen varyansta HC3
 dayanıklı standart hatalar da hesaplanır. Sonuçlar nedensellik göstermez.
 
+**Faktör analizi** sekmesi birden fazla sayısal değişkendeki ortak yapıyı
+incelemek için korelasyon matrisini, KMO ve Bartlett küresellik testlerini,
+özdeğerleri, döndürülmüş faktör yüklerini ve ortaklıkları hesaplar. Faktor
+sayısı özdeğer kuralıyla otomatik seçilir veya kullanıcı tarafından değiştirilir.
+Eksik veya sonlu olmayan satırlar çıkarılır; değişkenler standartlaştırılır.
+
 İki değişkenli analiz, ön test – son test ve çoklu regresyon sonuçlarını
 **➕ Rapora ekle** düğmesiyle kenar çubuğundaki sepette biriktirip tek bir
 APA 7 tarzı Word raporu olarak indirebilirsiniz. Rapor başlığı ve yazar adı

@@ -82,9 +82,9 @@ with st.sidebar:
 
 turler = {c: A.degisken_turu(df[c]) for c in df.columns}
 
-sekme_veri, sekme_betimsel, sekme_analiz, sekme_on_son, sekme_regresyon = st.tabs(
+sekme_veri, sekme_betimsel, sekme_analiz, sekme_on_son, sekme_regresyon, sekme_faktor = st.tabs(
     ["🗂️ Veri", "📈 Betimsel istatistikler", "🔍 İki değişkenli analiz",
-     "📝 Ön test – son test", "📐 Çoklu regresyon"]
+     "📝 Ön test – son test", "📐 Çoklu regresyon", "🧩 Faktör analizi"]
 )
 
 # ------------------------------------------------------------------ veri
@@ -246,6 +246,106 @@ with sekme_regresyon:
                     "gozlem": len(df),
                 })
                 st.rerun()
+
+# ------------------------------------------------------------------ faktör analizi
+with sekme_faktor:
+    st.write("Birden fazla sayısal değişkendeki ortak yapıyı keşfedin. "
+             "KMO ve Bartlett sonuçları faktör analizinin uygunluğunu kontrol eder.")
+    sayisal_sutunlar = [
+        c for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c])
+        and not pd.api.types.is_bool_dtype(df[c])
+        and turler[c] == "sayısal"
+    ]
+    if len(sayisal_sutunlar) < 2:
+        st.warning("Faktör analizi için en az iki sayısal değişken gerekli.")
+    else:
+        varsayilan_faktor = [
+            c for c in ("memnuniyet_1_5", "haftalik_calisma_saati",
+                        "sinav_puani", "on_test_puani", "son_test_puani")
+            if c in sayisal_sutunlar
+        ]
+        if len(varsayilan_faktor) < 2:
+            varsayilan_faktor = sayisal_sutunlar[:min(4, len(sayisal_sutunlar))]
+        faktor_degiskeleri = st.multiselect(
+            "Faktör analizindeki değişkenler",
+            sayisal_sutunlar,
+            default=varsayilan_faktor,
+        )
+        try:
+            on_tahmin = A.faktor_analizi(df, faktor_degiskeleri)
+            faktör_sayisi_max = max(1, len(faktor_degiskeleri) - 1)
+        except ValueError as e:
+            st.warning(str(e))
+        else:
+            varsayilan_sayi = on_tahmin["faktor_sayisi"]
+            faktör_sayisi = st.number_input(
+                "Faktör sayısı",
+                min_value=1,
+                max_value=faktör_sayisi_max,
+                value=min(varsayilan_sayi, faktör_sayisi_max),
+                step=1,
+            )
+            try:
+                faktor = A.faktor_analizi(
+                    df, faktor_degiskeleri, faktor_sayisi=int(faktör_sayisi), alfa=alfa
+                )
+            except ValueError as e:
+                st.warning(str(e))
+            else:
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("KMO", A.sayi(faktor["kmo"], 3))
+                m2.metric("Bartlett χ²", A.sayi(faktor["bartlett_chi2"], 2))
+                m3.metric("Bartlett anlamlılığı", A.p_yaz(faktor["bartlett_p"]))
+                m4.metric("Faktör sayısı", faktor["faktor_sayisi"])
+                kutu = st.success if faktor["kmo"] >= 0.6 and faktor["bartlett_p"] < alfa else st.warning
+                kutu("**Sonuç:** " + " ".join(faktor["yorum"]))
+
+                for ad, tablo in faktor["tablolar"].items():
+                    st.subheader(ad)
+                    st.dataframe(tablo.round(3), width="stretch", hide_index=True)
+
+                st.subheader("Scree grafiği")
+                scree = faktor["tablolar"]["Özdeğerler"]
+                fig = px.scatter(scree, x="Faktör", y="Özdeğer")
+                fig.add_trace(go.Scatter(
+                    x=scree["Faktör"], y=scree["Özdeğer"],
+                    mode="lines", name="Özdeğerler",
+                ))
+                fig.add_hline(y=1.0, line_dash="dash", annotation_text="Kaiser (1)")
+                st.plotly_chart(fig, width="stretch")
+
+                yukler = faktor["tablolar"]["Faktör yükleri"].set_index("Değişken")
+                faktor_adlari = [c for c in yukler.columns]
+                if faktor_adlari:
+                    st.subheader("Faktör yükleri ısı haritası")
+                    st.plotly_chart(
+                        px.imshow(yukler[faktor_adlari], text_auto=".2f", aspect="auto",
+                                  color_continuous_scale="RdBu_r",
+                                  labels={"x": "Faktör", "y": "Değişken"}),
+                        width="stretch",
+                    )
+                st.subheader("Yöntem notları")
+                for not_ in faktor["notlar"]:
+                    if not_.startswith("Uyarı:"):
+                        st.warning(not_)
+                    else:
+                        st.write("• " + not_)
+                st.download_button(
+                    "📄 Faktör analizi raporunu indir (Markdown)",
+                    data=A.rapor_md(faktor, alfa),
+                    file_name="rapor_faktor_analizi.md",
+                    mime="text/markdown",
+                )
+                if st.button("➕ Rapora ekle", key="rapora_ekle_faktor"):
+                    st.session_state["rapor_analizleri"].append({
+                        "baslik": "Keşfedici faktör analizi",
+                        "sonuc": faktor,
+                        "veri": df[faktor["sutunlar"]].copy(),
+                        "kaynak": kaynak,
+                        "gozlem": len(df),
+                    })
+                    st.rerun()
 
 # ------------------------------------------------------------------ analiz
 with sekme_analiz:
