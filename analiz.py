@@ -822,21 +822,222 @@ factor_analysis = faktor_analizi
 kesfedici_faktor_analizi = faktor_analizi
 
 
+def dogrulayici_faktor_analizi(
+    df: pd.DataFrame,
+    faktorlar: dict[str, list[str]],
+    alfa: float = 0.05,
+) -> dict:
+    """Belirtilen ölçüm modelini maksimum olabilirlikle tahmin eder.
+
+    Her faktör en az üç göstergeye sahip olmalı; göstergeler faktörler arasında
+    paylaşılmaz. Faktörler birbiriyle korelasyonlu, artıklar ilişkisiz kabul edilir.
+    """
+    from semopy import Model, calc_stats
+
+    if not isinstance(faktorlar, dict) or not faktorlar:
+        raise ValueError("En az bir faktör ve gösterge listesi belirtin.")
+
+    temiz_faktorlar: dict[str, list[str]] = {}
+    for ad, gostergeler in faktorlar.items():
+        ad = str(ad).strip()
+        if not ad or ad in temiz_faktorlar:
+            raise ValueError("Faktör adları boş olamaz ve benzersiz olmalıdır.")
+        if isinstance(gostergeler, str):
+            gostergeler = [gostergeler]
+        elif not isinstance(gostergeler, (list, tuple)):
+            raise ValueError(f"'{ad}' faktörünün göstergeleri bir liste olmalıdır.")
+        gostergeler = list(dict.fromkeys(gostergeler))
+        if len(gostergeler) < 3:
+            raise ValueError(f"'{ad}' faktörü için en az üç gösterge seçin.")
+        temiz_faktorlar[ad] = gostergeler
+
+    tum_gostergeler = [
+        g for gostergeler in temiz_faktorlar.values() for g in gostergeler
+    ]
+    if len(set(tum_gostergeler)) != len(tum_gostergeler):
+        raise ValueError("Bir gösterge birden fazla faktöre atanamaz.")
+    for g in tum_gostergeler:
+        if g not in df.columns:
+            raise ValueError(f"'{g}' veri içinde bulunamadı.")
+        if not pd.api.types.is_numeric_dtype(df[g]) or pd.api.types.is_bool_dtype(df[g]):
+            raise ValueError("Doğrulayıcı faktör analizindeki göstergeler sayısal olmalı.")
+
+    d = (df[tum_gostergeler].apply(pd.to_numeric, errors="coerce")
+         .replace([np.inf, -np.inf], np.nan)
+         .dropna())
+    n, p = d.shape
+    if n < 5:
+        raise ValueError("Doğrulayıcı faktör analizi için en az 5 geçerli gözlem gerekli.")
+    if n <= p:
+        raise ValueError("Geçerli gözlem sayısı gösterge sayısından fazla olmalı.")
+
+    std = d.std(axis=0, ddof=1)
+    sabit = std.index[std <= np.finfo(float).eps].tolist()
+    if sabit:
+        raise ValueError("Sabit göstergeler analizde kullanılamaz: "
+                         + ", ".join(map(str, sabit)) + ".")
+    if np.linalg.matrix_rank(d.corr().to_numpy()) < p:
+        raise ValueError("Göstergeler arasında tam doğrusal bağımlılık var; "
+                         "bir veya daha fazla göstergeyi çıkarın.")
+
+    observed_names = {name: f"x{i + 1}" for i, name in enumerate(tum_gostergeler)}
+    factor_names = {name: f"F{i + 1}" for i, name in enumerate(temiz_faktorlar)}
+    lines = [
+        f"{factor_names[factor]} =~ "
+        + " + ".join(observed_names[indicator] for indicator in indicators)
+        for factor, indicators in temiz_faktorlar.items()
+    ]
+    latent = list(factor_names.values())
+    lines.extend(
+        f"{latent[i]} ~~ {latent[j]}"
+        for i in range(len(latent))
+        for j in range(i + 1, len(latent))
+    )
+    model = Model("\n".join(lines))
+    data = d.rename(columns=observed_names)
+    fit_result = model.fit(data)
+    if not fit_result.success:
+        raise ValueError(f"CFA modeli yakınsamadı: {fit_result.message}")
+
+    estimates = model.inspect(std_est=True)
+    standardized_column = "Est. Std" if "Est. Std" in estimates.columns else None
+    loadings = estimates.loc[estimates["op"] == "~"].copy()
+    loadings["Faktör"] = loadings["rval"].map({v: k for k, v in factor_names.items()})
+    loadings["Gösterge"] = loadings["lval"].map({v: k for k, v in observed_names.items()})
+    loading_table = pd.DataFrame({
+        "Faktör": loadings["Faktör"],
+        "Gösterge": loadings["Gösterge"],
+        "Yük": loadings["Estimate"],
+        "Standartlaştırılmış yük": (
+            loadings[standardized_column] if standardized_column else loadings["Estimate"]
+        ),
+        "SH": loadings["Std. Err"] if "Std. Err" in loadings else np.nan,
+        "z": loadings["z-value"] if "z-value" in loadings else np.nan,
+        "p": loadings["p-value"] if "p-value" in loadings else np.nan,
+    }).reset_index(drop=True)
+    for column in ("Yük", "Standartlaştırılmış yük", "SH", "z", "p"):
+        loading_table[column] = pd.to_numeric(loading_table[column], errors="coerce")
+
+    latent_set = set(factor_names.values())
+    correlations = estimates.loc[
+        (estimates["op"] == "~~")
+        & (estimates["lval"] != estimates["rval"])
+        & estimates["lval"].isin(latent_set)
+        & estimates["rval"].isin(latent_set)
+    ].copy()
+    correlation_table = pd.DataFrame({
+        "Faktör 1": correlations["lval"].map({v: k for k, v in factor_names.items()}),
+        "Faktör 2": correlations["rval"].map({v: k for k, v in factor_names.items()}),
+        "Kovaryans": correlations["Estimate"],
+        "Standartlaştırılmış korelasyon": (
+            correlations[standardized_column] if standardized_column else np.nan
+        ),
+        "SH": correlations["Std. Err"] if "Std. Err" in correlations else np.nan,
+        "z": correlations["z-value"] if "z-value" in correlations else np.nan,
+        "p": correlations["p-value"] if "p-value" in correlations else np.nan,
+    }).reset_index(drop=True)
+
+    degrees = p * (p + 1) // 2 - (2 * p + len(latent) * (len(latent) - 1) // 2)
+    if degrees > 0:
+        fit = calc_stats(model).iloc[0]
+
+        def fit_value(name: str) -> float | None:
+            value = float(fit[name])
+            return value if np.isfinite(value) else None
+
+        chi2 = fit_value("chi2")
+        p_value = fit_value("chi2 p-value")
+        fit_values = {
+            "χ²": chi2, "sd": degrees, "p": p_value,
+            "CFI": fit_value("CFI"), "TLI": fit_value("TLI"),
+            "RMSEA": fit_value("RMSEA"), "AIC": fit_value("AIC"),
+            "BIC": fit_value("BIC"),
+        }
+        yorum = [
+            f"Model ki-kare testi: χ²({degrees}) = {sayi(chi2)}, "
+            f"{p_yaz(p_value) if p_value is not None else 'p hesaplanamadı'}.",
+            "Uyum indeksleri modelin veriye uyumunu birlikte değerlendirmek için "
+            "incelenmelidir; ki-kare testi örneklem büyüklüğüne duyarlıdır.",
+            "İyi uyum tek başına modelin doğru olduğunu veya nedensel ilişkileri kanıtlamaz.",
+        ]
+    else:
+        chi2 = p_value = None
+        fit_values = {
+            "χ²": None, "sd": degrees, "p": None, "CFI": None, "TLI": None,
+            "RMSEA": None, "AIC": None, "BIC": None,
+        }
+        yorum = [
+            "Model tam tanımlı; genel uyum indeksleri hesaplanamaz."
+        ]
+    fit_table = pd.DataFrame([fit_values])
+    notlar = [
+        "Sürekli ve yaklaşık normal göstergeler için maksimum olabilirlik tahmini kullanıldı.",
+        "Eksik veya sonlu olmayan değer içeren satırlar analizden çıkarıldı.",
+        "Faktörler korelasyonlu; faktörler içindeki artıklar ilişkisiz varsayıldı.",
+        "Her gösterge yalnızca bir faktöre atanabilir; çapraz yükler bu arayüzde desteklenmez.",
+        "Likert türü sıralı göstergeler bu analizde sürekli değişken gibi ele alınır.",
+        f"{n} geçerli gözlem ve {p} gösterge analiz edildi.",
+    ]
+    if len(df) != n:
+        notlar.append(f"Eksik veya sonlu olmayan değer içeren {len(df) - n} satır çıkarıldı.")
+
+    return {
+        "tur": "cfa",
+        "test": "Doğrulayıcı faktör analizi (ML)",
+        "n": n,
+        "istatistik": (f"χ²({degrees}) = {sayi(chi2)}" if chi2 is not None
+                       else f"χ²({degrees}) hesaplanamadı"),
+        "p": p_value,
+        "anlamli": p_value < alfa if p_value is not None else None,
+        "etki": f"CFI = {sayi(fit_values['CFI'], 3)}, "
+                f"TLI = {sayi(fit_values['TLI'], 3)}, "
+                f"RMSEA = {sayi(fit_values['RMSEA'], 3)}",
+        "yorum": yorum,
+        "notlar": notlar,
+        "tablolar": {
+            "Model uyum indeksleri": fit_table,
+            "Standartlaştırılmış faktör yükleri": loading_table,
+            **({"Faktör korelasyonları": correlation_table}
+               if not correlation_table.empty else {}),
+        },
+        "x": ", ".join(tum_gostergeler),
+        "y": ", ".join(temiz_faktorlar),
+        "sutunlar": tum_gostergeler,
+        "faktorlar": temiz_faktorlar,
+        "fit_indices": fit_values,
+        "loadings": loading_table,
+        "model_syntax": "\n".join(lines),
+    }
+
+
+confirmatory_factor_analysis = dogrulayici_faktor_analizi
+
+
 def rapor_md(s: dict, alfa: float) -> str:
     """Sonucu indirilebilir Markdown rapora çevirir."""
-    if s["tur"] == "faktor":
+    if s["tur"] == "cfa":
+        baslik = f"# Analiz raporu: Doğrulayıcı faktör analizi ({len(s['sutunlar'])} gösterge)"
+        etki_etiketi = "Model uyum özeti"
+        etki = s["etki"]
+    elif s["tur"] == "faktor":
         baslik = f"# Analiz raporu: Faktör analizi ({len(s['sutunlar'])} değişken)"
+        etki_etiketi = "Etki büyüklüğü"
         etki = s["etki"]
     else:
         baslik = f"# Analiz raporu: {s['x']} × {s['y']}"
+        etki_etiketi = "Etki büyüklüğü"
         etki = s["etki"]
+    anlamlilik = (
+        p_yaz(s["p"]) if s["p"] is not None
+        else "genel uyum testi hesaplanamadı"
+    )
     satirlar = [
         baslik, "",
         f"- **Test:** {s['test']}",
         f"- **Gözlem sayısı:** {s['n']}",
         f"- **Test istatistiği:** {s['istatistik']}",
-        f"- **Anlamlılık:** {p_yaz(s['p'])} (α = {sayi(alfa)})",
-        f"- **Etki büyüklüğü:** {etki}", "", "## Yorum", "",
+        f"- **Anlamlılık:** {anlamlilik} (α = {sayi(alfa)})",
+        f"- **{etki_etiketi}:** {etki}", "", "## Yorum", "",
     ]
     satirlar += [f"- {c}" for c in s["yorum"]]
     satirlar += ["", "## Yöntem notları", ""] + [f"- {c}" for c in s["notlar"]]
