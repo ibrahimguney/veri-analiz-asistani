@@ -40,6 +40,20 @@ def _istatistik(s: dict, veri: pd.DataFrame) -> str:
         return (f"KMO = {_sayi(kmo, 3, False)}, "
                 f"χ²({_sayi(float(s['bartlett_sd']), 0)}) = {_sayi(bartlett, 2)}, "
                 f"p {p_text}")
+    if tur == "cfa":
+        uyum = s["fit_indices"]
+        if uyum["p"] is None:
+            return "Model tam tanımlı; genel uyum testi hesaplanamadı"
+
+        def uyum_sayisi(anahtar: str, basamak: int) -> str:
+            deger = uyum[anahtar]
+            return "—" if deger is None else _sayi(deger, basamak, False)
+
+        p_text = "< ,001" if uyum["p"] < 0.001 else f"= {_sayi(uyum['p'], 3, False)}"
+        return (f"χ²({uyum_sayisi('sd', 0)}) = {uyum_sayisi('χ²', 2)}, "
+                f"p {p_text}, CFI = {uyum_sayisi('CFI', 3)}, "
+                f"TLI = {uyum_sayisi('TLI', 3)}, "
+                f"RMSEA = {uyum_sayisi('RMSEA', 3)}")
     p = float(s["p"])
     p_text = "< ,001" if p < 0.001 else f"= {_sayi(p, 3, False)}"
     if tur == "regresyon":
@@ -83,6 +97,9 @@ def _test_nedeni(s: dict) -> str:
         return ("Değişkenler arasındaki ortak varyans yapısını incelemek için "
                 "keşfedici faktör analizi seçildi; korelasyon matrisi özdeğerleri "
                 "ve varimax dik döndürme ile değerlendirildi.")
+    if tur == "cfa":
+        return ("Önceden tanımlanan gösterge-faktör yapısını değerlendirmek için "
+                "doğrulayıcı faktör analizi, maksimum olabilirlik tahminiyle uygulandı.")
     if tur == "regresyon":
         return ("Sayısal bağımlı değişken ile birden fazla yordayıcının ilişkisini "
                 "birlikte değerlendirmek için çoklu doğrusal regresyon (OLS) seçildi.")
@@ -121,6 +138,14 @@ def _grafik(s: dict, veri: pd.DataFrame) -> BytesIO:
         ax.axhline(1.0, color="darkorange", linestyle="--", linewidth=1)
         ax.set(xlabel="Faktör", ylabel="Özdeğer")
         ax.set_title("Scree grafiği")
+    elif tur == "cfa":
+        loadings = s["tablolar"]["Standartlaştırılmış faktör yükleri"]
+        for factor, group in loadings.groupby("Faktör", sort=False):
+            ax.barh(group.index, group["Standartlaştırılmış yük"], label=factor)
+        ax.set_yticks(loadings.index, loadings["Gösterge"])
+        ax.axvline(0, color="black", linewidth=0.8)
+        ax.set(xlabel="Standartlaştırılmış yük", ylabel="Gösterge")
+        ax.legend(title="Faktör")
     elif tur == "korelasyon":
         x, y = s["x"], s["y"]
         d = veri[[x, y]].apply(pd.to_numeric, errors="coerce").dropna()

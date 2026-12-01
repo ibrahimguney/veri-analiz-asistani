@@ -31,7 +31,15 @@ incelemek için korelasyon matrisini, KMO ve Bartlett küresellik testlerini,
 sayısı özdeğer kuralıyla otomatik seçilir veya kullanıcı tarafından değiştirilir.
 Eksik veya sonlu olmayan satırlar çıkarılır; değişkenler standartlaştırılır.
 
-İki değişkenli analiz, ön test – son test ve çoklu regresyon sonuçlarını
+**Doğrulayıcı faktör analizi** sekmesinde faktör adları ve göstergeler kullanıcı
+tarafından tanımlanır. Her faktör için en az üç gösterge gerekir; faktörler
+birbiriyle korelasyonlu, artıklar ilişkisiz kabul edilir. Maksimum olabilirlik
+yöntemiyle ki-kare, CFI, TLI, RMSEA ve standartlaştırılmış yükler raporlanır.
+Eksik veya sonlu olmayan satırlar çıkarılır. Bu sürüm sayısal ve yaklaşık normal
+göstergeleri varsayar; Likert göstergeleri sürekli kabul edilir ve ordinal CFA
+uygulanmaz.
+
+İki değişkenli analiz, ön test – son test, regresyon ve faktör analizi sonuçlarını
 **➕ Rapora ekle** düğmesiyle kenar çubuğundaki sepette biriktirip tek bir
 APA 7 tarzı Word raporu olarak indirebilirsiniz. Rapor başlığı ve yazar adı
 ayarlanabilir; her analiz için tablo ve matplotlib grafiği eklenir.

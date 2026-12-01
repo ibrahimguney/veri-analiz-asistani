@@ -82,9 +82,10 @@ with st.sidebar:
 
 turler = {c: A.degisken_turu(df[c]) for c in df.columns}
 
-sekme_veri, sekme_betimsel, sekme_analiz, sekme_on_son, sekme_regresyon, sekme_faktor = st.tabs(
+sekme_veri, sekme_betimsel, sekme_analiz, sekme_on_son, sekme_regresyon, sekme_faktor, sekme_cfa = st.tabs(
     ["🗂️ Veri", "📈 Betimsel istatistikler", "🔍 İki değişkenli analiz",
-     "📝 Ön test – son test", "📐 Çoklu regresyon", "🧩 Faktör analizi"]
+     "📝 Ön test – son test", "📐 Çoklu regresyon", "🧩 Faktör analizi",
+     "✅ Doğrulayıcı faktör analizi"]
 )
 
 # ------------------------------------------------------------------ veri
@@ -346,6 +347,96 @@ with sekme_faktor:
                         "gozlem": len(df),
                     })
                     st.rerun()
+
+# -------------------------------------------------- doğrulayıcı faktör analizi
+with sekme_cfa:
+    st.write(
+        "Önceden tanımladığınız faktör-gösterge yapısını test edin. "
+        "Her faktör için en az üç sayısal gösterge seçin."
+    )
+    sayisal_sutunlar = [
+        c for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c])
+        and not pd.api.types.is_bool_dtype(df[c])
+        and turler[c] == "sayısal"
+    ]
+    if len(sayisal_sutunlar) < 3:
+        st.warning("Doğrulayıcı faktör analizi için en az üç sayısal değişken gerekli.")
+    else:
+        faktor_sayisi_max = max(1, len(sayisal_sutunlar) // 3)
+        cfa_faktor_sayisi = st.number_input(
+            "Faktör sayısı",
+            min_value=1,
+            max_value=faktor_sayisi_max,
+            value=1,
+            step=1,
+            key="cfa_faktor_sayisi",
+        )
+        faktorlar = {}
+        for i in range(int(cfa_faktor_sayisi)):
+            ad_col, gosterge_col = st.columns([1, 3])
+            faktor_adi = ad_col.text_input(
+                f"Faktör {i + 1} adı",
+                value=f"F{i + 1}",
+                key=f"cfa_faktor_adi_{i}",
+            )
+            baslangic = sayisal_sutunlar[i * 3:(i + 1) * 3]
+            gostergeler = gosterge_col.multiselect(
+                f"{faktor_adi or f'Faktör {i + 1}'} göstergeleri",
+                sayisal_sutunlar,
+                default=baslangic,
+                key=f"cfa_gostergeler_{i}",
+            )
+            faktorlar[faktor_adi] = gostergeler
+
+        try:
+            cfa = A.dogrulayici_faktor_analizi(df, faktorlar, alfa=alfa)
+        except ValueError as e:
+            st.warning(str(e))
+        else:
+            uyum = cfa["fit_indices"]
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("χ²", A.sayi(uyum["χ²"], 2))
+            m2.metric("CFI", A.sayi(uyum["CFI"], 3))
+            m3.metric("TLI", A.sayi(uyum["TLI"], 3))
+            m4.metric("RMSEA", A.sayi(uyum["RMSEA"], 3))
+            if uyum["sd"] == 0:
+                st.warning("Model tam tanımlı olduğu için genel uyum indeksleri "
+                           "hesaplanamaz; standartlaştırılmış yükleri inceleyin.")
+            else:
+                st.info("Uyum indekslerini birlikte yorumlayın; χ² testi örneklem "
+                        "büyüklüğüne duyarlıdır.")
+            for ad, tablo in cfa["tablolar"].items():
+                st.subheader(ad)
+                st.dataframe(tablo.round(3), width="stretch", hide_index=True)
+
+            yukler = cfa["tablolar"]["Standartlaştırılmış faktör yükleri"]
+            st.subheader("Standartlaştırılmış faktör yükleri")
+            st.plotly_chart(
+                px.bar(
+                    yukler, x="Standartlaştırılmış yük", y="Gösterge",
+                    color="Faktör", orientation="h", barmode="group",
+                ),
+                width="stretch",
+            )
+            st.subheader("Yöntem notları")
+            for not_ in cfa["notlar"]:
+                st.write("• " + not_)
+            st.download_button(
+                "📄 Doğrulayıcı faktör analizi raporunu indir (Markdown)",
+                data=A.rapor_md(cfa, alfa),
+                file_name="rapor_dogrulayici_faktor_analizi.md",
+                mime="text/markdown",
+            )
+            if st.button("➕ Rapora ekle", key="rapora_ekle_cfa"):
+                st.session_state["rapor_analizleri"].append({
+                    "baslik": "Doğrulayıcı faktör analizi",
+                    "sonuc": cfa,
+                    "veri": df[cfa["sutunlar"]].copy(),
+                    "kaynak": kaynak,
+                    "gozlem": len(df),
+                })
+                st.rerun()
 
 # ------------------------------------------------------------------ analiz
 with sekme_analiz:
